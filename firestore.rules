@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function shopExists() {
+      return exists(/databases/$(database)/documents/shop/info);
+    }
+    // The owner is the first number that signed in to the Seller App.
+    function isOwner() {
+      return signedIn() && shopExists()
+        && get(/databases/$(database)/documents/shop/info).data.ownerUid == request.auth.uid;
+    }
+
+    match /shop/info {
+      allow read: if signedIn();
+      allow create: if signedIn() && !shopExists()
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isOwner()
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if false;
+    }
+
+    match /products/{id} {
+      allow read: if signedIn();
+      allow create, delete: if isOwner();
+      // Customers may only lower the stock and raise the buy count by the same amount.
+      allow update: if isOwner() || (signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'buyCount'])
+        && request.resource.data.stock >= 0
+        && request.resource.data.stock < resource.data.stock
+        && (resource.data.stock - request.resource.data.stock)
+           == (request.resource.data.buyCount - resource.data.buyCount));
+    }
+
+    match /productImages/{id} {
+      allow read: if signedIn();
+      allow write: if isOwner();
+    }
+
+    match /orders/{id} {
+      allow create: if signedIn()
+        && request.resource.data.customerUid == request.auth.uid
+        && request.resource.data.status == 'NEW';
+      allow read: if signedIn()
+        && (resource.data.customerUid == request.auth.uid || isOwner());
+      // Customers can only record the result of their UPI payment on their own order.
+      allow update: if isOwner() || (signedIn()
+        && resource.data.customerUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus']));
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}
